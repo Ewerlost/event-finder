@@ -25,7 +25,7 @@ export function Header({ isAuthenticated = false, userName = "Пользоват
           {/* Logo */}
           <Link to="/" className="flex items-center space-x-2">
             <div className="text-2xl font-bold" style={{ color: 'var(--primary-color)' }}>
-              EventHub
+              EventFinder
             </div>
           </Link>
 
@@ -40,6 +40,15 @@ export function Header({ isAuthenticated = false, userName = "Пользоват
             >
               Мероприятия
             </Link>
+            <Link
+              to="/map"
+              className="transition-colors"
+              style={{ transition: 'var(--hover-button-transition)' }}
+              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--primary-hover-text-color)')}
+              onMouseLeave={(e) => (e.currentTarget.style.color = '')}
+            >
+              Карта
+            </Link>
 {/*            <Link
               to="/organizers/org1"
               className="transition-colors"
@@ -50,7 +59,7 @@ export function Header({ isAuthenticated = false, userName = "Пользоват
               Организаторы
             </Link>*/}
             <Link
-              to="/"
+              to="/about"
               className="transition-colors"
               style={{ transition: 'var(--hover-button-transition)' }}
               onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--primary-hover-text-color)')}
@@ -142,10 +151,13 @@ export function Header({ isAuthenticated = false, userName = "Пользоват
             <Link to="/" className="block py-2" onClick={() => setMobileMenuOpen(false)}>
               Мероприятия
             </Link>
+            <Link to="/map" className="block py-2" onClick={() => setMobileMenuOpen(false)}>
+              Карта
+            </Link>
 {/*            <Link to="/organizers/org1" className="block py-2" onClick={() => setMobileMenuOpen(false)}>
               Организаторы
             </Link>*/}
-            <Link to="/" className="block py-2" onClick={() => setMobileMenuOpen(false)}>
+            <Link to="/about" className="block py-2" onClick={() => setMobileMenuOpen(false)}>
               О нас
             </Link>
             {!isAuthenticated ? (

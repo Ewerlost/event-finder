@@ -3,11 +3,6 @@ import {CreateReviewData, Review, UpdateReviewData} from "../dtos/review";
 import {mockReviews} from "../data/mock-data";
 import {ReviewEntity} from "../entities/review.types";
 
-
-function delay(ms: number = 500): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 // GET /api/reviews - Получить список всех отзывов
 export async function getAllReviews(token: string): Promise<ReviewEntity[]> {
 
@@ -92,6 +87,25 @@ export async function getOrganizerReviews(organizerId: string, token: string): P
     return await response.json();
 }
 
+export async function getEventReviews(eventId: string, token: string): Promise<ReviewEntity[]> {
+    const response = await fetch(`${SERVER_URL}/api/v1.0/reviews/event/${eventId}`, {
+        method: "GET",
+        headers: {
+            "Authorization": `Bearer ${token}`,
+            "Content-Type": "application/json",
+        },
+    });
+
+    if (!response.ok) {
+        const error = new Error(`${response.status}`);
+        // @ts-ignore
+        error.status = response.status;
+        throw error;
+    }
+
+    return await response.json();
+}
+
 // POST /api/reviews - Создать отзыв
 export async function createReview(reviewData: ReviewEntity, token: string): Promise<ReviewEntity> {
 
@@ -138,11 +152,6 @@ export async function updateReview(reviewId: string, reviewData: ReviewEntity, t
 
 // DELETE /api/reviews/{id} - Удалить отзыв
 export async function deleteReview(reviewId: string, token: string): Promise<void> {
-
-    // Временно используем мок-данные
-    await delay();
-    console.log(`Review ${reviewId} deleted (mock)`);
-
     const response = await fetch(`${SERVER_URL}/api/v1.0/reviews/${reviewId}`, {
         method: "DELETE",
         headers: {

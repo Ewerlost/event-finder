@@ -1,13 +1,16 @@
 import { Star } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { ReviewEntity } from "../entities/review.types";
+import { mediaUrl } from "../helpers/mediaUrl";
 
 interface ReviewItemProps {
   review: ReviewEntity;
   onClick?: () => void;
+  onDelete?: () => void;
 }
 
-export function ReviewItem({ review, onClick }: ReviewItemProps) {
+export function ReviewItem({ review, onClick, onDelete }: ReviewItemProps) {
   const renderStars = (rating: number) => {
     return Array.from({ length: 5 }).map((_, i) => (
         <Star
@@ -34,16 +37,36 @@ export function ReviewItem({ review, onClick }: ReviewItemProps) {
           onClick={onClick}
       >
         <div className="flex items-start gap-3">
-          <Avatar>
-            <AvatarImage src={review.userAvatar} alt={review.userName} />
-            <AvatarFallback>{review.userName?.[0] || "U"}</AvatarFallback>
-          </Avatar>
+          <Link
+              to={review.userId ? `/users/${review.userId}` : "#"}
+              onClick={(event) => event.stopPropagation()}
+              className="shrink-0"
+          >
+            <Avatar>
+              <AvatarImage src={mediaUrl(review.userAvatar)} alt={review.userName} />
+              <AvatarFallback>{review.userName?.[0] || "U"}</AvatarFallback>
+            </Avatar>
+          </Link>
           <div className="flex-1">
             <div className="flex items-center justify-between mb-2">
               <h4>{review.userName}</h4>
-              <span className="text-sm text-muted-foreground">
-              {formatDate(review.date)}
-            </span>
+              <div className="flex items-center gap-3">
+                {onDelete && (
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onDelete();
+                        }}
+                        className="text-sm text-red-500 hover:underline cursor-pointer"
+                    >
+                      Удалить
+                    </button>
+                )}
+                <span className="text-sm text-muted-foreground">
+                  {formatDate(review.date)}
+                </span>
+              </div>
             </div>
             <div className="flex items-center gap-1 mb-2">
               {renderStars(review.rating)}

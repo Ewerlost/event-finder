@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import { Calendar, Clock, MapPin, Users, Loader2, Send, X } from "lucide-react";
+import { Calendar, Clock, MapPin, Users, Loader2, Send, X, MessageCircle } from "lucide-react";
 import { Header } from "../components/header";
 import { Footer } from "../components/footer";
 import { Button } from "../components/ui/button";
@@ -19,10 +19,15 @@ import { profileService } from "../services/profileServise";
 import { EventEntity } from "../entities/event.types";
 import { ReviewEntity } from "../entities/review.types";
 import { ProfileEntity } from "../entities/profile.types";
-import { DEFAULT_EVENT_IMAGE } from "../constants/defaultConstants";
 import { showSuccess, showError, showInfo } from "../helpers/toastUtils";
 import {SERVER_URL} from "../config/serverConfig";
-import {getEventCardImageUrl} from "../helpers/getEventCardImageUrl";
+import { useEventCover } from "../helpers/eventCover";
+import { mediaUrl } from "../helpers/mediaUrl";
+
+function isPastEvent(event: { date: string; time?: string }) {
+  const stamp = new Date(`${event.date}T${event.time || "23:59"}:00Z`).getTime();
+  return !Number.isNaN(stamp) && stamp < Date.now();
+}
 
 export function EventDetailPage() {
   const { id } = useParams();
@@ -36,6 +41,8 @@ export function EventDetailPage() {
   const [registering, setRegistering] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
+  const [isWaitlisted, setIsWaitlisted] = useState(false);
+  const [chatAccess, setChatAccess] = useState<"full" | "history" | "none">("none");
 
   const [showReviewForm, setShowReviewForm] = useState(false);
   const [reviewRating, setReviewRating] = useState(5);
@@ -44,6 +51,7 @@ export function EventDetailPage() {
   const [userProfile, setUserProfile] = useState<ProfileEntity | null>(null);
 
   const ymaps = useYMaps(["geocode"]);
+  const cover = useEventCover(event ?? { category: "Другое" });
 
   useEffect(() => {
     if (token && id) {
@@ -75,6 +83,7 @@ export function EventDetailPage() {
     try {
       const eventData = await eventsService.getEventById(id, token);
       setEvent(eventData);
+      setIsWaitlisted(!!eventData.amIWaitlisted);
 
       if (userId) {
         const userEvents = await eventsService.getUserRegisteredEvents(token);
@@ -84,8 +93,18 @@ export function EventDetailPage() {
       const organizerEventsData = await eventsService.getEventsByOrganizer(eventData.organizerId, token);
       setOrganizerEvents(organizerEventsData.filter(e => e.id !== eventData.id).slice(0, 3));
 
-      const organizerReviews = await reviewsService.getReviewsByOrganizer(eventData.organizerId, token);
-      setReviews(organizerReviews.slice(0, 3));
+      const eventReviews = await reviewsService.getEventReviews(id, token);
+      setReviews(eventReviews);
+
+      const chatResponse = await fetch(`${SERVER_URL}/api/v1.0/events/${id}/chat`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (chatResponse.ok) {
+        const chatState = await chatResponse.json();
+        setChatAccess(chatState.access);
+      } else {
+        setChatAccess("none");
+      }
     } catch (err: any) {
       console.error("Failed to load event:", err);
       if (err.status === 404) {
@@ -106,13 +125,9 @@ export function EventDetailPage() {
     // Сохраняем текущее состояние для возможного отката
     const oldEvent = event;
     const oldIsRegistered = isRegistered;
+    const oldIsWaitlisted = isWaitlisted;
 
-    // Оптимистичное обновление (мгновенно меняем UI)
-    if (event) {
-      setEvent({
-        ...event,
-        availableSpots: (event.availableSpots || 0)
-      });
+    if (event && (event.availableSpots || 0) > 0) {
       setIsRegistered(true);
     }
 
@@ -131,14 +146,19 @@ export function EventDetailPage() {
           updatedEvent.participants?.includes(userId);
 
       setIsRegistered(isUserRegistered);
-
-      showSuccess("Вы успешно записались на мероприятие!");
+      setIsWaitlisted(!!updatedEvent.amIWaitlisted);
+      if (updatedEvent.amIWaitlisted) {
+        showInfo("Свободных мест нет. Вы в листе ожидания");
+      } else {
+        showSuccess("Вы успешно записались на мероприятие!");
+      }
     } catch (err: any) {
       // Откатываем оптимистичное обновление при ошибке
       if (oldEvent) {
         setEvent(oldEvent);
       }
       setIsRegistered(oldIsRegistered);
+      setIsWaitlisted(oldIsWaitlisted);
 
       console.error("Failed to register for event:", err);
       if (err.status === 400) {
@@ -161,6 +181,7 @@ export function EventDetailPage() {
     // Сохраняем текущее состояние для возможного отката
     const oldEvent = event;
     const oldIsRegistered = isRegistered;
+    const oldIsWaitlisted = isWaitlisted;
 
     // Оптимистичное обновление (мгновенно меняем UI)
     if (event) {
@@ -184,14 +205,16 @@ export function EventDetailPage() {
           updatedEvent.isRegistered === true;
 
       setIsRegistered(isUserRegistered);
+      setIsWaitlisted(!!updatedEvent.amIWaitlisted);
 
-      showSuccess("Вы успешно отменили запись на мероприятие");
+      showSuccess(oldIsWaitlisted ? "Вы вышли из листа ожидания" : "Вы успешно отменили запись на мероприятие");
     } catch (err: any) {
       // Откатываем оптимистичное обновление при ошибке
       if (oldEvent) {
         setEvent(oldEvent);
       }
       setIsRegistered(oldIsRegistered);
+      setIsWaitlisted(oldIsWaitlisted);
 
       console.error("Failed to cancel registration:", err);
       showError("Не удалось отменить запись");
@@ -235,6 +258,17 @@ export function EventDetailPage() {
     }
   };
 
+  const handleDeleteReview = async (reviewId: string) => {
+    if (!token) return;
+    try {
+      await reviewsService.deleteReview(reviewId, token);
+      setReviews((current) => current.filter((review) => review.id !== reviewId));
+      showSuccess("Отзыв удалён");
+    } catch {
+      showError("Не удалось удалить отзыв");
+    }
+  };
+
   const formatDate = (dateStr: string) => {
     const date = new Date(dateStr);
     return date.toLocaleDateString('ru-RU', {
@@ -275,6 +309,8 @@ export function EventDetailPage() {
 
   const isOrganizer = event.organizerId === userId;
   const isFullyBooked = event.availableSpots === 0;
+  const eventHasPassed = isPastEvent(event);
+  const canReviewEvent = !isOrganizer && isRegistered && eventHasPassed && event.status !== "cancelled";
 
   // @ts-ignore
   return (
@@ -295,7 +331,8 @@ export function EventDetailPage() {
               <div className="lg:col-span-2 space-y-8">
                 <div className="rounded-lg overflow-hidden">
                   <img
-                      src={getEventCardImageUrl(event.id as string) || DEFAULT_EVENT_IMAGE}
+                      src={cover.src}
+                      onError={cover.onError}
                       alt={event.title}
                       className="w-full h-96 object-cover"
                   />
@@ -348,8 +385,8 @@ export function EventDetailPage() {
 
                 <div>
                   <div className="flex justify-between items-center mb-4">
-                    <h2>Отзывы об организаторе</h2>
-                    {!isOrganizer && userId && !showReviewForm && (
+                    <h2>Отзывы о мероприятии</h2>
+                    {canReviewEvent && !showReviewForm && (
                         <Button
                             variant="outline"
                             onClick={() => setShowReviewForm(true)}
@@ -357,6 +394,9 @@ export function EventDetailPage() {
                         >
                           Написать отзыв
                         </Button>
+                    )}
+                    {!isOrganizer && isRegistered && !eventHasPassed && event.status !== "cancelled" && (
+                        <p className="text-sm text-muted-foreground">Отзыв можно оставить после мероприятия</p>
                     )}
                   </div>
 
@@ -393,7 +433,7 @@ export function EventDetailPage() {
                                 id="comment"
                                 value={reviewComment}
                                 onChange={(e) => setReviewComment(e.target.value)}
-                                placeholder="Поделитесь впечатлениями об организаторе..."
+                                placeholder="Поделитесь впечатлениями о мероприятии..."
                                 className="mt-2"
                                 rows={4}
                             />
@@ -431,11 +471,12 @@ export function EventDetailPage() {
                             key={review.id}
                             review={review}
                             onClick={() => navigate(`/events/${review.eventId}`)}
+                            onDelete={review.userId === userId && review.id ? () => handleDeleteReview(review.id!) : undefined}
                         />
                     ))}
                     {reviews.length === 0 && (
                         <p className="text-center text-muted-foreground py-8">
-                          Пока нет отзывов об этом организаторе
+                          Пока нет отзывов об этом мероприятии
                         </p>
                     )}
                   </div>
@@ -489,58 +530,79 @@ export function EventDetailPage() {
                       </div>
                     </div>
 
-                    {!isOrganizer && (
-                        <>
-                          {!isRegistered ? (
-                              <Button
-                                  className="w-full cursor-pointer hover:opacity-90"
-                                  size="lg"
-                                  style={{ backgroundColor: 'var(--primary-color)' }}
-                                  onClick={handleRegister}
-                                  disabled={registering || isFullyBooked}
-                              >
-                                {registering ? (
-                                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                ) : isFullyBooked ? (
-                                    "Нет мест"
-                                ) : (
-                                    "Записаться"
-                                )}
-                              </Button>
+                    {isWaitlisted ? (
+                        <div className="space-y-2">
+                          <p className="text-sm text-muted-foreground">
+                            {event.waitlistPosition === 1
+                                ? "Вы следующий: при освобождении места вас запишут автоматически."
+                                : `Вы в листе ожидания. Перед вами ${Math.max((event.waitlistPosition || 1) - 1, 0)}.`}
+                          </p>
+                          <Button
+                              className="w-full cursor-pointer"
+                              size="lg"
+                              variant="outline"
+                              onClick={handleCancelRegistration}
+                              disabled={cancelling}
+                          >
+                            {cancelling ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : "Покинуть лист ожидания"}
+                          </Button>
+                        </div>
+                    ) : !isRegistered ? (
+                        <Button
+                            className="w-full cursor-pointer hover:opacity-90"
+                            size="lg"
+                            style={{ backgroundColor: 'var(--primary-color)' }}
+                            onClick={handleRegister}
+                            disabled={registering}
+                        >
+                          {registering ? (
+                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                          ) : isFullyBooked ? (
+                              "В лист ожидания"
                           ) : (
-                              <Button
-                                  className="w-full cursor-pointer hover:bg-destructive/90"
-                                  size="lg"
-                                  variant="destructive"
-                                  onClick={handleCancelRegistration}
-                                  disabled={cancelling}
-                              >
-                                {cancelling ? (
-                                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                ) : (
-                                    "Отменить запись"
-                                )}
-                              </Button>
+                              "Записаться"
                           )}
-                        </>
+                        </Button>
+                    ) : (
+                        <Button
+                            className="w-full cursor-pointer hover:bg-destructive/90"
+                            size="lg"
+                            variant="destructive"
+                            onClick={handleCancelRegistration}
+                            disabled={cancelling}
+                        >
+                          {cancelling ? (
+                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                          ) : (
+                              "Отменить запись"
+                          )}
+                        </Button>
+                    )}
+                    {chatAccess !== "none" && event.id && (
+                        <Button asChild variant="outline" className="w-full cursor-pointer">
+                          <Link to={`/events/${event.id}/chat`}>
+                            <MessageCircle className="h-4 w-4 mr-2" />
+                            Чат мероприятия
+                          </Link>
+                        </Button>
                     )}
                   </div>
 
-                  {/*<Link
-                      to={`/organizers/${event.organizerId}`}
+                  <Link
+                      to={`/users/${event.organizerId}`}
                       className="block border rounded-lg p-6 hover:shadow-lg hover:bg-gray-50 transition-all cursor-pointer"
                   >
                     <h3 className="mb-4">Организатор</h3>
                     <div className="flex items-center gap-3 mb-3">
                       <Avatar className="h-12 w-12">
-                        <AvatarImage src={event.organizerAvatar} alt={event.organizerName} />
+                        <AvatarImage src={mediaUrl(event.organizerAvatar)} alt={event.organizerName} />
                         <AvatarFallback>{event.organizerName?.[0] || "О"}</AvatarFallback>
                       </Avatar>
                       <div>
                         <h4>{event.organizerName}</h4>
                       </div>
                     </div>
-                  </Link>*/}
+                  </Link>
                 </div>
               </div>
             </div>

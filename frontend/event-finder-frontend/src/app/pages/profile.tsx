@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import {
   User,
   Calendar,
@@ -9,7 +10,8 @@ import {
   Edit2,
   X,
   Check,
-  Megaphone
+  Megaphone,
+  Bell
 } from "lucide-react";
 import { Header } from "../components/header";
 import { Footer } from "../components/footer";
@@ -54,9 +56,37 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Badge } from "../components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { EVENT_CATEGORIES } from '../constants/defaultConstants';
 import { showSuccess, showError, showInfo } from "../helpers/toastUtils";
+import { SERVER_URL } from "../config/serverConfig";
 import {getEventCardImageUrl} from "../helpers/getEventCardImageUrl";
+
+function isPastEvent(event: EventEntity) {
+  const stamp = new Date(`${event.date}T${event.time || "23:59"}:00Z`).getTime();
+  return !Number.isNaN(stamp) && stamp < Date.now();
+}
+
+function EventGroup({ title, empty, events }: { title: string; empty: string; events: EventEntity[] }) {
+  return (
+      <div className="space-y-4">
+        <h3>{title}</h3>
+        {events.length === 0 ? (
+            <p className="text-muted-foreground">{empty}</p>
+        ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {events.map((event) => (
+                  <div key={event.id} className="space-y-2">
+                    {event.status === "cancelled" && <p className="text-sm text-destructive">Отменено</p>}
+                    {event.status !== "cancelled" && isPastEvent(event) && <p className="text-sm text-muted-foreground">Прошло</p>}
+                    <EventCard event={event} />
+                  </div>
+              ))}
+            </div>
+        )}
+      </div>
+  );
+}
 
 export function ProfilePage() {
   const { token, logout, userId } = useAuth();
@@ -64,6 +94,8 @@ export function ProfilePage() {
   const [deletePassword, setDeletePassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [profile, setProfile] = useState<ProfileEntity | null>(null);
   const [userReviews, setUserReviews] = useState<ReviewEntity[]>([]);
@@ -86,6 +118,8 @@ export function ProfilePage() {
   // Состояния для вкладки «Организатор»
   const [organizerEvents, setOrganizerEvents] = useState<EventEntity[]>([]);
   const [organizerEventsLoading, setOrganizerEventsLoading] = useState(false);
+  const [chats, setChats] = useState<{ eventId: string; title: string; date: string; access: string }[]>([]);
+  const [notifications, setNotifications] = useState<{ id: string; eventId?: string; text: string; isRead: boolean; createdAt: string }[]>([]);
   const [isEventModalOpen, setIsEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<EventEntity | null>(null);
   const [eventFormData, setEventFormData] = useState<Partial<EventEntity>>({
@@ -101,6 +135,8 @@ export function ProfilePage() {
     totalSpots: 0,
   });
   const [eventFormSaving, setEventFormSaving] = useState(false);
+  const [interests, setInterests] = useState<string[]>([]);
+  const [savingInterests, setSavingInterests] = useState(false);
 
   const ymaps = useYMaps(["geocode"]);
 
@@ -119,6 +155,28 @@ export function ProfilePage() {
   useEffect(() => {
     if (activeTab === "organizer" && token && userId) {
       loadOrganizerEvents();
+    }
+    if (activeTab === "chats" && token) {
+      fetch(`${SERVER_URL}/api/v1.0/chats`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+          .then((response) => response.ok ? response.json() : [])
+          .then(setChats)
+          .catch(() => setChats([]));
+    }
+    if (activeTab === "notifications" && token) {
+      fetch(`${SERVER_URL}/api/v1.0/notifications`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+          .then((response) => response.ok ? response.json() : [])
+          .then((items) => {
+            setNotifications(items);
+            return fetch(`${SERVER_URL}/api/v1.0/notifications/read`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${token}` },
+            });
+          })
+          .catch(() => setNotifications([]));
     }
   }, [activeTab, token, userId]);
 
@@ -249,6 +307,13 @@ export function ProfilePage() {
       if (userId) {
         await Promise.all([loadUserReviews(), loadUserEvents()]);
       }
+      const recommendationResponse = await fetch(`${SERVER_URL}/api/v1.0/recommendations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (recommendationResponse.ok) {
+        const recommendation = await recommendationResponse.json();
+        setInterests(recommendation.interests || []);
+      }
     } catch (err: any) {
       console.error("Failed to load profile:", err);
       setError("Не удалось загрузить данные профиля");
@@ -268,6 +333,17 @@ export function ProfilePage() {
       console.error("Failed to load reviews:", err);
     } finally {
       setReviewsLoading(false);
+    }
+  };
+
+  const handleDeleteOwnReview = async (reviewId: string) => {
+    if (!token) return;
+    try {
+      await reviewsService.deleteReview(reviewId, token);
+      setUserReviews((current) => current.filter((review) => review.id !== reviewId));
+      showSuccess("Отзыв удалён");
+    } catch {
+      showError("Не удалось удалить отзыв");
     }
   };
 
@@ -316,6 +392,25 @@ export function ProfilePage() {
       });
     }
     setIsEditing(false);
+    setAvatarFile(null);
+    if (avatarPreview) {
+      URL.revokeObjectURL(avatarPreview);
+      setAvatarPreview(null);
+    }
+  };
+
+  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const allowed = ["image/jpeg", "image/png", "image/gif", "image/bmp"];
+    if (!allowed.includes(file.type)) {
+      showError("Можно загрузить JPG, PNG, GIF или BMP");
+      e.target.value = "";
+      return;
+    }
+    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+    setAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
   };
 
   const handleSaveProfile = async () => {
@@ -323,16 +418,20 @@ export function ProfilePage() {
     setSaving(true);
     setError(null);
     try {
+      let currentProfile = profile;
+      if (avatarFile) {
+        currentProfile = await profileService.uploadAvatar(token, avatarFile);
+      }
       const updatedProfile = await profileService.updateProfile(token, {
-        id: profile.id,
+        id: currentProfile.id,
         userName: formData.userName,
         alias: formData.alias,
-        email: profile.email,
+        email: currentProfile.email,
         phone: formData.phone,
         biography: formData.biography,
         coordinates: formData.coordinates,
         address: formData.address,
-        avatarUrl: profile.avatarUrl,
+        avatarUrl: currentProfile.avatarUrl,
       });
       setProfile(updatedProfile);
       setFormData({
@@ -343,6 +442,11 @@ export function ProfilePage() {
         coordinates: formData.coordinates || updatedProfile.coordinates || null,
         address: formData.address || updatedProfile.address || null,
       });
+      setAvatarFile(null);
+      if (avatarPreview) {
+        URL.revokeObjectURL(avatarPreview);
+        setAvatarPreview(null);
+      }
       setIsEditing(false);
       showSuccess("Профиль успешно обновлен!");
     } catch (err: any) {
@@ -512,11 +616,11 @@ export function ProfilePage() {
   // Организатор: удалить мероприятие
   const handleDeleteEvent = async (eventId: string) => {
     if (!token) return;
-    if (!confirm("Вы уверены, что хотите удалить это мероприятие?")) return;
+    if (!confirm("Отменить мероприятие? Оно останется в истории, а записанные получат уведомление.")) return;
     try {
       await eventsService.deleteEvent(eventId, token);
-      setOrganizerEvents(prev => prev.filter(e => e.id !== eventId));
-      showSuccess("Мероприятие удалено");
+      setOrganizerEvents(prev => prev.map(event => event.id === eventId ? { ...event, status: "cancelled" } : event));
+      showSuccess("Мероприятие отменено и сохранено в истории");
     } catch (err) {
       console.error("Failed to delete event:", err);
       showError("Не удалось удалить мероприятие");
@@ -608,6 +712,8 @@ export function ProfilePage() {
                   <TabsTrigger value="organizer" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Организатор</TabsTrigger>
                   <TabsTrigger value="events" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Мероприятия</TabsTrigger>
                   <TabsTrigger value="reviews" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Отзывы</TabsTrigger>
+                  <TabsTrigger value="chats" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Чаты</TabsTrigger>
+                  <TabsTrigger value="notifications" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Уведомления</TabsTrigger>
                   {/*<TabsTrigger value="settings" className="flex-shrink-0 cursor-pointer hover:bg-muted/50">Настройки</TabsTrigger>*/}
                 </TabsList>
               </Tabs>
@@ -649,6 +755,22 @@ export function ProfilePage() {
                         style={activeTab === "reviews" ? { backgroundColor: 'var(--primary-color)' } : {}}
                     >
                       <MessageSquare className="h-4 w-4 mr-2" /> Мои отзывы
+                    </Button>
+                    <Button
+                        variant={activeTab === "chats" ? "default" : "ghost"}
+                        className="w-full justify-start cursor-pointer hover:bg-muted/50"
+                        onClick={() => setActiveTab("chats")}
+                        style={activeTab === "chats" ? { backgroundColor: 'var(--primary-color)' } : {}}
+                    >
+                      <MessageSquare className="h-4 w-4 mr-2" /> Чаты
+                    </Button>
+                    <Button
+                        variant={activeTab === "notifications" ? "default" : "ghost"}
+                        className="w-full justify-start cursor-pointer hover:bg-muted/50"
+                        onClick={() => setActiveTab("notifications")}
+                        style={activeTab === "notifications" ? { backgroundColor: 'var(--primary-color)' } : {}}
+                    >
+                      <Bell className="h-4 w-4 mr-2" /> Уведомления
                     </Button>
                     {/*<Button
                         variant={activeTab === "settings" ? "default" : "ghost"}
@@ -709,6 +831,25 @@ export function ProfilePage() {
                         <div>
                           <h2 className="mb-4">Профиль</h2>
                         </div>
+                        <div className="flex items-center gap-4">
+                          <Avatar className="h-20 w-20">
+                            <AvatarImage src={avatarPreview || profile.avatarUrl} alt={profile.userName || "Аватар"} />
+                            <AvatarFallback>{(profile.userName || profile.email || "П")[0]}</AvatarFallback>
+                          </Avatar>
+                          {isEditing && (
+                              <div className="flex-1">
+                                <Label htmlFor="avatar">Аватар</Label>
+                                <Input
+                                    id="avatar"
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/gif,image/bmp"
+                                    onChange={handleAvatarChange}
+                                    className="mt-2 cursor-pointer"
+                                />
+                                <p className="text-xs text-muted-foreground mt-2">JPG, PNG, GIF или BMP. Сохранится вместе с профилем.</p>
+                              </div>
+                          )}
+                        </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <div>
                             <Label htmlFor="userName">Имя пользователя</Label>
@@ -762,6 +903,56 @@ export function ProfilePage() {
                               placeholder="Расскажите о себе..."
                               disabled={!isEditing}
                           />
+                        </div>
+                        <div>
+                          <Label className="mb-2 block">Интересы</Label>
+                          <div className="flex flex-wrap gap-2">
+                            {EVENT_CATEGORIES.map((item) => {
+                              const selected = interests.includes(item);
+                              return (
+                                  <button
+                                      key={item}
+                                      type="button"
+                                      onClick={() => setInterests((current) => selected ? current.filter((value) => value !== item) : [...current, item])}
+                                      className="rounded-full border px-3 py-1 text-sm cursor-pointer"
+                                      style={selected ? { backgroundColor: "var(--primary-color)", borderColor: "var(--primary-color)", color: "white" } : undefined}
+                                  >
+                                    {item}
+                                  </button>
+                              );
+                            })}
+                          </div>
+                          <Button
+                              className="mt-3 cursor-pointer"
+                              style={{ backgroundColor: "var(--primary-color)" }}
+                              disabled={savingInterests || !token}
+                              onClick={async () => {
+                                if (!token) return;
+                                setSavingInterests(true);
+                                try {
+                                  const response = await fetch(`${SERVER_URL}/api/v1.0/recommendations/interests`, {
+                                    method: "PUT",
+                                    headers: {
+                                      Authorization: `Bearer ${token}`,
+                                      "Content-Type": "application/json",
+                                    },
+                                    body: JSON.stringify({ interests }),
+                                  });
+                                  if (!response.ok) {
+                                    showError("Не удалось сохранить интересы");
+                                    return;
+                                  }
+                                  const data = await response.json();
+                                  setInterests(data.interests || []);
+                                  showSuccess("Интересы сохранены");
+                                } finally {
+                                  setSavingInterests(false);
+                                }
+                              }}
+                          >
+                            {savingInterests ? "Сохранение..." : "Сохранить интересы"}
+                          </Button>
+                          <p className="text-xs text-muted-foreground mt-2">По ним собирается блок «Для вас» на главной.</p>
                         </div>
                         <div>
                           <Label htmlFor="location" className="mb-2 block">Локация</Label>
@@ -838,8 +1029,12 @@ export function ProfilePage() {
                               <Loader2 className="h-8 w-8 animate-spin text-[var(--primary-color)]" />
                             </div>
                         ) : organizerEvents.length > 0 ? (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                              {organizerEvents.map((event) => (
+                            <div className="space-y-8">
+                              <div className="space-y-4">
+                              <h3>Предстоящие</h3>
+                              {organizerEvents.some((event) => event.status !== "cancelled" && !isPastEvent(event)) ? (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                              {organizerEvents.filter((event) => event.status !== "cancelled" && !isPastEvent(event)).map((event) => (
                                   <div key={event.id} className="relative group">
                                     <EventCard event={event} />
                                     <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -857,6 +1052,16 @@ export function ProfilePage() {
                                     </div>
                                   </div>
                               ))}
+                              </div>
+                              ) : (
+                                  <p className="text-muted-foreground">Предстоящих мероприятий нет.</p>
+                              )}
+                              </div>
+                              <EventGroup
+                                  title="История"
+                                  empty="Прошедших и отменённых мероприятий пока нет."
+                                  events={organizerEvents.filter((event) => event.status === "cancelled" || isPastEvent(event))}
+                              />
                             </div>
                         ) : (
                             <div className="text-center py-12 text-muted-foreground">
@@ -871,23 +1076,71 @@ export function ProfilePage() {
                       <div className="space-y-6">
                         <div>
                           <h2 className="mb-4">Мои мероприятия</h2>
-                          <p className="text-muted-foreground mb-6">Мероприятия, на которые вы записались</p>
+                          <p className="text-muted-foreground mb-6">Предстоящие записи и посещённые встречи</p>
                         </div>
                         {eventsLoading ? (
                             <div className="flex justify-center py-12">
                               <Loader2 className="h-8 w-8 animate-spin text-[var(--primary-color)]" />
                             </div>
-                        ) : userEvents.length > 0 ? (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                              {userEvents.map((event) => (
-                                  <EventCard key={event.id} event={event} />
-                              ))}
-                            </div>
                         ) : (
-                            <div className="text-center py-12 text-muted-foreground">
-                              Вы еще не записались ни на одно мероприятие
+                            <div className="space-y-8">
+                              <EventGroup
+                                  title="Предстоящие"
+                                  empty="Вы еще не записались ни на одно мероприятие"
+                                  events={userEvents.filter((event) => event.status !== "cancelled" && !isPastEvent(event))}
+                              />
+                              <EventGroup
+                                  title="Посещённые"
+                                  empty="Посещённых мероприятий пока нет."
+                                  events={userEvents.filter((event) => event.status !== "cancelled" && isPastEvent(event))}
+                              />
+                              <EventGroup
+                                  title="Отменённые"
+                                  empty="Отменённых записей нет."
+                                  events={userEvents.filter((event) => event.status === "cancelled")}
+                              />
                             </div>
                         )}
+                      </div>
+                  )}
+
+                  {activeTab === "notifications" && (
+                      <div className="space-y-4">
+                        <h2 className="mb-4">Уведомления</h2>
+                        {notifications.length === 0 ? (
+                            <p className="text-muted-foreground">Уведомлений пока нет.</p>
+                        ) : notifications.map((item) => (
+                            <div key={item.id} className="border rounded-lg p-4">
+                              <p>{item.text}</p>
+                              <div className="mt-2 flex items-center justify-between text-sm text-muted-foreground">
+                                <span>{new Date(item.createdAt).toLocaleString("ru-RU")}</span>
+                                {item.eventId && (
+                                    <Link to={`/events/${item.eventId}`} className="hover:underline">Открыть событие</Link>
+                                )}
+                              </div>
+                            </div>
+                        ))}
+                      </div>
+                  )}
+
+                  {/* ===== Вкладка Чаты ===== */}
+                  {activeTab === "chats" && (
+                      <div className="space-y-4">
+                        <h2 className="mb-4">Чаты</h2>
+                        {chats.length === 0 ? (
+                            <p className="text-muted-foreground">Чатов пока нет. Они появляются у организатора и участников мероприятия.</p>
+                        ) : chats.map((chat) => (
+                            <Link
+                                key={chat.eventId}
+                                to={`/events/${chat.eventId}/chat`}
+                                className="block border rounded-lg p-4 hover:bg-muted/40"
+                            >
+                              <div className="font-medium">{chat.title}</div>
+                              <div className="text-sm text-muted-foreground">
+                                {chat.date}{chat.access === "history" ? " · только история до выхода" : ""}
+                              </div>
+                            </Link>
+                        ))}
                       </div>
                   )}
 
@@ -905,7 +1158,11 @@ export function ProfilePage() {
                         ) : userReviews.length > 0 ? (
                             <div className="space-y-4">
                               {userReviews.map((review) => (
-                                  <ReviewItem key={review.id} review={review} />
+                                  <ReviewItem
+                                      key={review.id}
+                                      review={review}
+                                      onDelete={review.id ? () => handleDeleteOwnReview(review.id!) : undefined}
+                                  />
                               ))}
                             </div>
                         ) : (
@@ -1014,7 +1271,7 @@ export function ProfilePage() {
               <DialogDescription>
                 {editingEvent
                     ? "Измените данные мероприятия"
-                    : "Заполните информацию о новом мероприятии"}
+                    : "Заполните информацию о новом мероприятии. Число гостей само по себе не делает встречу массовым мероприятием: порога «больше трёх» в законе нет. Если это публичное культурное, зрелищное или спортивное событие в месте, которое для него специально не предназначено, разрешение исполкома нужно при любом числе участников, а дату, место и время до разрешения объявлять нельзя."}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">

@@ -16,5 +16,8 @@ export interface EventEntity {
     availableSpots?: number; // доступное количество мест
     totalSpots?: number;     // всего мест
     amIMember: boolean;      //записан ли я
+    status?: string;
+    amIWaitlisted?: boolean;
+    waitlistPosition?: number | null;
 }
 
